@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	dynamicFake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/restmapper"
+	"k8s.io/client-go/tools/cache"
 	scheduling "k8s.io/kubernetes/pkg/apis/scheduling/v1"
 	storage "k8s.io/kubernetes/pkg/apis/storage/v1"
 
@@ -494,3 +495,52 @@ func TestSyncerWithPod(t *testing.T) {
 }
 
 type podKey struct{ name, namespace string }
+
+func TestSyncerDeleteFuncWithTombstone(t *testing.T) {
+	t.Parallel()
+
+	s := runtime.NewScheme()
+	v1.AddToScheme(s)
+	pod := &v1.Pod{
+		TypeMeta: metav1.TypeMeta{
+			Kind:       "Pod",
+			APIVersion: "v1",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "pod-1",
+			Namespace: "default",
+		},
+	}
+	dest := dynamicFake.NewSimpleDynamicClient(s, pod)
+	resources := []*restmapper.APIGroupResources{
+		{
+			Group: metav1.APIGroup{
+				Versions: []metav1.GroupVersionForDiscovery{
+					{Version: "v1"},
+				},
+			},
+			VersionedResources: map[string][]metav1.APIResource{
+				"v1": {
+					{Name: "pods", Namespaced: true, Kind: "Pod"},
+				},
+			},
+		},
+	}
+	mapper := restmapper.NewDiscoveryRESTMapper(resources)
+	service := New(dynamicFake.NewSimpleDynamicClient(s), resourceapplier.New(dest, mapper, resourceapplier.Options{}))
+
+	p, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pod)
+	if err != nil {
+		t.Fatalf("failed to convert pod to unstructured: %v", err)
+	}
+	// The informer delivers a tombstone when the deletion was missed, e.g., during a watch disconnection.
+	service.deleteFunc(cache.DeletedFinalStateUnknown{
+		Key: "default/pod-1",
+		Obj: &unstructured.Unstructured{Object: p},
+	})
+
+	_, err = dest.Resource(v1.Resource("pods").WithVersion("v1")).Namespace("default").Get(context.Background(), "pod-1", metav1.GetOptions{})
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("expected pod-1 to be deleted from the destination cluster, but got err: %v", err)
+	}
+}

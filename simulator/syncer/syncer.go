@@ -108,6 +108,10 @@ func (s *Service) updateFunc(_, newObj interface{}) {
 
 func (s *Service) deleteFunc(obj interface{}) {
 	ctx := context.Background()
+	// The informer passes a tombstone when it missed the deletion event, e.g., due to a watch disconnection.
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
 	unstructObj, ok := obj.(*unstructured.Unstructured)
 	if !ok {
 		klog.Error("Failed to convert runtime.Object to *unstructured.Unstructured")
